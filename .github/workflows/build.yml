@@ -1,4 +1,3 @@
-
 name: Build Smart Mahjong APK
 
 on:
@@ -74,8 +73,8 @@ jobs:
                   applicationId 'com.wrm1ks.smartmahjong'
                   minSdk 23
                   targetSdk 35
-                  versionCode 2
-                  versionName '1.1'
+                  versionCode 3
+                  versionName '1.2'
               }
 
               compileOptions {
@@ -148,6 +147,12 @@ jobs:
           import android.widget.TextView
 
           class MainActivity : Activity() {
+              private val prefs by lazy {
+                  getSharedPreferences("smart_mahjong", MODE_PRIVATE)
+              }
+              private var visibilityButton: Button? = null
+              private var info: TextView? = null
+
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
 
@@ -161,25 +166,50 @@ jobs:
                       textSize = 28f
                   }
 
-                  val info = TextView(this).apply {
-                      text = "Включи службу специальных возможностей, чтобы открыть плавающее меню."
+                  info = TextView(this).apply {
                       textSize = 16f
-                      setPadding(0, 24, 0, 24)
+                      setPadding(0, 20, 0, 20)
                   }
 
-                  val button = Button(this).apply {
-                      text = "Открыть настройки доступности"
+                  val accessibilityButton = Button(this).apply {
+                      text = "Открыть настройки специальных возможностей"
                       setOnClickListener {
-                          startActivity(
-                              Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                          )
+                          startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                      }
+                  }
+
+                  visibilityButton = Button(this).apply {
+                      setOnClickListener {
+                          val currentlyVisible = prefs.getBoolean("menu_visible", true)
+                          prefs.edit().putBoolean("menu_visible", !currentlyVisible).apply()
+                          updateControls()
                       }
                   }
 
                   layout.addView(title)
                   layout.addView(info)
-                  layout.addView(button)
+                  layout.addView(visibilityButton)
+                  layout.addView(accessibilityButton)
                   setContentView(layout)
+                  updateControls()
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  updateControls()
+              }
+
+              private fun updateControls() {
+                  val visible = prefs.getBoolean("menu_visible", true)
+                  visibilityButton?.text =
+                      if (visible) "СКРЫТЬ ПЛАВАЮЩЕЕ МЕНЮ"
+                      else "ПОКАЗАТЬ ПЛАВАЮЩЕЕ МЕНЮ"
+
+                  info?.text = if (visible) {
+                      "Плавающее меню разрешено к показу. Для его работы включи службу ниже."
+                  } else {
+                      "Плавающее меню скрыто. Его можно снова показать этой кнопкой."
+                  }
               }
           }
           EOF
@@ -194,6 +224,8 @@ jobs:
           import android.os.Build
           import android.view.Display
           import android.view.Gravity
+          import android.view.MotionEvent
+          import android.view.View
           import android.view.WindowManager
           import android.view.accessibility.AccessibilityEvent
           import android.widget.Button
@@ -201,11 +233,21 @@ jobs:
           import android.widget.TextView
           import android.widget.Toast
 
-          class MahjongAccessibilityService : AccessibilityService() {
+          class MahjongAccessibilityService : AccessibilityService(),
+              android.content.SharedPreferences.OnSharedPreferenceChangeListener {
+
+              private val prefs by lazy {
+                  getSharedPreferences("smart_mahjong", MODE_PRIVATE)
+              }
 
               private var wm: WindowManager? = null
               private var panel: LinearLayout? = null
+              private var header: LinearLayout? = null
+              private var content: LinearLayout? = null
               private var status: TextView? = null
+              private var layoutParams: WindowManager.LayoutParams? = null
+              private var menuAdded = false
+              private var collapsed = false
               private var enabled = false
               private var busy = false
               private var lastBitmap: Bitmap? = null
@@ -213,41 +255,96 @@ jobs:
               override fun onServiceConnected() {
                   super.onServiceConnected()
                   wm = getSystemService(WINDOW_SERVICE) as WindowManager
+                  prefs.registerOnSharedPreferenceChangeListener(this)
                   createMenu()
+                  setMenuVisible(prefs.getBoolean("menu_visible", true))
+              }
+
+              override fun onSharedPreferenceChanged(
+                  sharedPreferences: android.content.SharedPreferences?,
+                  key: String?
+              ) {
+                  if (key == "menu_visible") {
+                      setMenuVisible(prefs.getBoolean("menu_visible", true))
+                  }
               }
 
               private fun createMenu() {
                   val root = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
-                      setPadding(18, 14, 18, 14)
+                      setPadding(12, 10, 12, 10)
                       setBackgroundColor(0xEE20242C.toInt())
                   }
 
+                  val top = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                  }
+                  header = top
+
                   val title = TextView(this).apply {
                       text = "SMART MAHJONG"
-                      textSize = 18f
+                      textSize = 16f
                       setTextColor(0xFFFFFFFF.toInt())
+                      setPadding(4, 8, 12, 8)
                   }
+
+                  val collapseButton = Button(this).apply {
+                      text = "−"
+                      textSize = 18f
+                      setOnClickListener { toggleCollapsed() }
+                  }
+
+                  top.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+                  top.addView(collapseButton)
+                  root.addView(top)
+
+                  title.setOnTouchListener { _, event ->
+                      when (event.action) {
+                          MotionEvent.ACTION_DOWN -> {
+                              dragStartX = event.rawX
+                              dragStartY = event.rawY
+                              startWindowX = layoutParams?.x ?: 0
+                              startWindowY = layoutParams?.y ?: 0
+                              true
+                          }
+                          MotionEvent.ACTION_MOVE -> {
+                              val p = layoutParams
+                              if (p != null && menuAdded) {
+                                  p.x = startWindowX - (event.rawX - dragStartX).toInt()
+                                  p.y = startWindowY + (event.rawY - dragStartY).toInt()
+                                  wm?.updateViewLayout(root, p)
+                              }
+                              true
+                          }
+                          else -> true
+                      }
+                  }
+
+                  val body = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                  }
+                  content = body
 
                   val section = TextView(this).apply {
                       text = "Автодействия"
-                      textSize = 16f
+                      textSize = 15f
                       setTextColor(0xFFFFD166.toInt())
-                      setPadding(0, 12, 0, 8)
+                      setPadding(4, 12, 4, 6)
                   }
 
                   status = TextView(this).apply {
                       text = "Режим выключен"
-                      textSize = 14f
+                      textSize = 13f
                       setTextColor(0xFFFFFFFF.toInt())
-                      setPadding(0, 4, 0, 8)
+                      setPadding(4, 4, 4, 8)
                   }
 
                   val on = Button(this).apply {
                       text = "ВКЛЮЧИТЬ"
                       setOnClickListener {
                           enabled = true
-                          status?.text = "Режим включён"
+                          status?.text = "Получаю снимок экрана..."
                           captureScreen()
                       }
                   }
@@ -265,13 +362,13 @@ jobs:
                       }
                   }
 
-                  root.addView(title)
-                  root.addView(section)
-                  root.addView(status)
-                  root.addView(on)
-                  root.addView(off)
+                  body.addView(section)
+                  body.addView(status)
+                  body.addView(on)
+                  body.addView(off)
+                  root.addView(body)
 
-                  val params = WindowManager.LayoutParams(
+                  layoutParams = WindowManager.LayoutParams(
                       WindowManager.LayoutParams.WRAP_CONTENT,
                       WindowManager.LayoutParams.WRAP_CONTENT,
                       WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
@@ -284,12 +381,48 @@ jobs:
                   }
 
                   panel = root
-                  wm?.addView(root, params)
+              }
+
+              private var dragStartX = 0f
+              private var dragStartY = 0f
+              private var startWindowX = 0
+              private var startWindowY = 0
+
+              private fun setMenuVisible(visible: Boolean) {
+                  val view = panel ?: return
+                  if (visible && !menuAdded) {
+                      try {
+                          wm?.addView(view, layoutParams)
+                          menuAdded = true
+                      } catch (_: Exception) {
+                          status?.text = "Не удалось показать меню"
+                      }
+                  } else if (!visible && menuAdded) {
+                      try {
+                          wm?.removeView(view)
+                      } catch (_: Exception) {
+                      }
+                      menuAdded = false
+                  }
+              }
+
+              private fun toggleCollapsed() {
+                  collapsed = !collapsed
+                  content?.visibility = if (collapsed) View.GONE else View.VISIBLE
+                  val button = header?.getChildAt(1) as? Button
+                  button?.text = if (collapsed) "+" else "−"
+                  panel?.let { view ->
+                      if (menuAdded) {
+                          try {
+                              wm?.updateViewLayout(view, layoutParams)
+                          } catch (_: Exception) {
+                          }
+                      }
+                  }
               }
 
               private fun captureScreen() {
                   if (!enabled || busy) return
-
                   if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
                       status?.text = "Нужен Android 11+"
                       return
@@ -302,21 +435,17 @@ jobs:
                       Display.DEFAULT_DISPLAY,
                       mainExecutor,
                       object : TakeScreenshotCallback {
-
                           override fun onSuccess(result: ScreenshotResult) {
                               val buffer = result.hardwareBuffer
-
                               try {
                                   val hardwareBitmap = Bitmap.wrapHardwareBuffer(
                                       buffer,
                                       result.colorSpace
                                   )
-
                                   val bitmap = hardwareBitmap?.copy(
                                       Bitmap.Config.ARGB_8888,
                                       false
                                   )
-
                                   hardwareBitmap?.recycle()
 
                                   if (bitmap == null) {
@@ -324,9 +453,8 @@ jobs:
                                   } else {
                                       lastBitmap?.recycle()
                                       lastBitmap = bitmap
-
                                       status?.text =
-                                          "Снимок получен: ${bitmap.width} × ${bitmap.height}"
+                                          "Снимок получен: ${bitmap.width} × ${bitmap.height}. Распознавание — следующий этап."
                                   }
                               } catch (e: Exception) {
                                   status?.text = "Ошибка: ${e.message}"
@@ -352,9 +480,14 @@ jobs:
 
               override fun onDestroy() {
                   enabled = false
-                  panel?.let {
-                      wm?.removeView(it)
+                  prefs.unregisterOnSharedPreferenceChangeListener(this)
+                  if (menuAdded) {
+                      try {
+                          panel?.let { wm?.removeView(it) }
+                      } catch (_: Exception) {
+                      }
                   }
+                  menuAdded = false
                   panel = null
                   lastBitmap?.recycle()
                   lastBitmap = null
