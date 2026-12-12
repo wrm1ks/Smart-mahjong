@@ -1,4 +1,3 @@
-
 name: Build Smart Mahjong APK
 
 on:
@@ -29,6 +28,7 @@ jobs:
           gradle-version: '8.9'
 
       - name: Generate Android project
+        shell: bash
         run: |
           mkdir -p app/src/main/java/com/wrm1ks/smartmahjong
           mkdir -p app/src/main/res/xml
@@ -74,8 +74,8 @@ jobs:
                   applicationId 'com.wrm1ks.smartmahjong'
                   minSdk 23
                   targetSdk 35
-                  versionCode 5
-                  versionName '1.4'
+                  versionCode 6
+                  versionName '1.5'
               }
 
               compileOptions {
@@ -203,7 +203,6 @@ jobs:
 
               private fun updateControls() {
                   val visible = prefs.getBoolean("menu_visible", true)
-
                   visibilityButton?.text =
                       if (visible) "СКРЫТЬ ПЛАВАЮЩЕЕ МЕНЮ"
                       else "ПОКАЗАТЬ ПЛАВАЮЩЕЕ МЕНЮ"
@@ -230,82 +229,120 @@ jobs:
 
               private data class Candidate(
                   val rect: RectF,
-                  val score: Float
+                  val score: Float,
+                  val hash: Long
               )
 
               fun detect(bitmap: Bitmap): List<RectF> {
                   val w = bitmap.width
                   val h = bitmap.height
-
                   if (w < 200 || h < 300) return emptyList()
 
                   val baseWidth = w * 0.154f
                   val widths = listOf(
-                      baseWidth * 0.90f,
+                      baseWidth * 0.94f,
                       baseWidth,
-                      baseWidth * 1.10f
+                      baseWidth * 1.06f
                   )
 
                   val candidates = ArrayList<Candidate>()
-                  val step = max(5, w / 100)
-
+                  val step = max(5, w / 110)
                   val minY = (h * 0.18f).toInt()
                   val maxY = (h * 0.86f).toInt()
 
                   for (tileW in widths) {
-                      val tileH = tileW * 1.24f
                       val tw = tileW.toInt()
-                      val th = tileH.toInt()
-
+                      val th = (tileW * 1.24f).toInt()
                       if (tw <= 0 || th <= 0) continue
 
                       var y = minY
                       while (y + th < maxY) {
                           var x = 0
-
                           while (x + tw < w) {
-                              val score = scoreWindow(
-                                  bitmap, x, y, tw, th
-                              )
+                              val score = scoreWindow(bitmap, x, y, tw, th)
 
-                              if (score >= 0.43f) {
+                              if (score >= 0.55f) {
+                                  val rect = RectF(
+                                      x.toFloat(), y.toFloat(),
+                                      (x + tw).toFloat(), (y + th).toFloat()
+                                  )
                                   candidates.add(
-                                      Candidate(
-                                          RectF(
-                                              x.toFloat(),
-                                              y.toFloat(),
-                                              (x + tw).toFloat(),
-                                              (y + th).toFloat()
-                                          ),
-                                          score
-                                      )
+                                      Candidate(rect, score, visualHash(bitmap, rect))
                                   )
                               }
-
                               x += step
                           }
-
                           y += step
                       }
                   }
 
                   candidates.sortByDescending { it.score }
 
-                  val result = ArrayList<RectF>()
-
+                  val tiles = ArrayList<Candidate>()
                   for (candidate in candidates) {
-                      if (result.size >= 100) break
+                      if (tiles.size >= 120) break
 
-                      val duplicate = result.any {
-                          intersectionOverUnion(it, candidate.rect) > 0.35f
+                      val duplicate = tiles.any {
+                          intersectionOverUnion(it.rect, candidate.rect) > 0.55f
                       }
+                      if (!duplicate) tiles.add(candidate)
+                  }
 
-                      if (!duplicate) {
-                          result.add(candidate.rect)
+                  val matched = BooleanArray(tiles.size)
+
+                  for (i in tiles.indices) {
+                      for (j in i + 1 until tiles.size) {
+                          val distance = java.lang.Long.bitCount(
+                              tiles[i].hash xor tiles[j].hash
+                          )
+                          if (distance <= 9) {
+                              matched[i] = true
+                              matched[j] = true
+                          }
                       }
                   }
 
-                  return result
+                  return tiles.indices
+                      .filter { matched[it] }
+                      .map { tiles[it].rect }
+              }
+
+              private fun visualHash(bitmap: Bitmap, rect: RectF): Long {
+                  val left = (rect.left + rect.width() * 0.20f).toInt()
+                  val right = (rect.right - rect.width() * 0.20f).toInt()
+                  val top = (rect.top + rect.height() * 0.20f).toInt()
+                  val bottom = (rect.bottom - rect.height() * 0.20f).toInt()
+
+                  val values = Array(8) { IntArray(9) }
+
+                  for (y in 0 until 8) {
+                      for (x in 0 until 9) {
+                          val px = (left + (right - left) * x / 8)
+                              .coerceIn(0, bitmap.width - 1)
+                          val py = (top + (bottom - top) * y / 7)
+                              .coerceIn(0, bitmap.height - 1)
+
+                          val color = bitmap.getPixel(px, py)
+                          values[y][x] = (
+                              Color.red(color) * 299 +
+                              Color.green(color) * 587 +
+                              Color.blue(color) * 114
+                          ) / 1000
+                      }
+                  }
+
+                  var hash = 0L
+                  var bit = 0
+
+                  for (y in 0 until 8) {
+                      for (x in 0 until 8) {
+                          if (values[y][x] > values[y][x + 1]) {
+                              hash = hash or (1L shl bit)
+                          }
+                          bit++
+                      }
+                  }
+                  return hash
               }
 
               private fun scoreWindow(
@@ -329,7 +366,6 @@ jobs:
                       for (gx in 0 until 6) {
                           val px = left + (right - left) * gx / 5
                           val py = top + (bottom - top) * gy / 7
-
                           if (px !in 0 until bitmap.width ||
                               py !in 0 until bitmap.height) continue
 
@@ -337,14 +373,11 @@ jobs:
                           val r = Color.red(color)
                           val g = Color.green(color)
                           val b = Color.blue(color)
-
                           val brightness = (r + g + b) / 3
 
                           if (brightness > 165 &&
                               max(r, max(g, b)) - min(r, min(g, b)) < 100
-                          ) {
-                              light++
-                          }
+                          ) light++
 
                           interior++
                       }
@@ -352,7 +385,6 @@ jobs:
 
                   for (i in 0 until 8) {
                       val t = i / 7f
-
                       val points = listOf(
                           Pair(x + (width * t).toInt(), y + height / 2),
                           Pair(x + (width * t).toInt(), y + height - 2),
@@ -378,16 +410,11 @@ jobs:
 
                   if (interior == 0 || border == 0) return 0f
 
-                  val lightRatio = light.toFloat() / interior
-                  val borderRatio = darkBorder.toFloat() / border
-
-                  return lightRatio * 0.72f + borderRatio * 0.28f
+                  return (light.toFloat() / interior) * 0.72f +
+                      (darkBorder.toFloat() / border) * 0.28f
               }
 
-              private fun intersectionOverUnion(
-                  a: RectF,
-                  b: RectF
-              ): Float {
+              private fun intersectionOverUnion(a: RectF, b: RectF): Float {
                   val left = max(a.left, b.left)
                   val top = max(a.top, b.top)
                   val right = min(a.right, b.right)
@@ -416,7 +443,6 @@ jobs:
           import android.view.View
 
           class TileOverlayView(context: Context) : View(context) {
-
               private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                   color = Color.rgb(255, 190, 30)
                   style = Paint.Style.STROKE
@@ -432,7 +458,6 @@ jobs:
 
               override fun onDraw(canvas: Canvas) {
                   super.onDraw(canvas)
-
                   for (rect in rectangles) {
                       canvas.drawRoundRect(rect, 9f, 9f, paint)
                   }
@@ -477,10 +502,13 @@ jobs:
               private var collapsed = false
               private var enabled = false
               private var busy = false
-              private var lastBitmap: Bitmap? = null
-
               private var overlay: TileOverlayView? = null
               private var overlayAdded = false
+
+              private var dragStartX = 0f
+              private var dragStartY = 0f
+              private var startWindowX = 0
+              private var startWindowY = 0
 
               override fun onServiceConnected() {
                   super.onServiceConnected()
@@ -521,7 +549,6 @@ jobs:
 
                   val collapseButton = Button(this).apply {
                       text = "−"
-                      textSize = 18f
                       setOnClickListener { toggleCollapsed() }
                   }
 
@@ -616,11 +643,6 @@ jobs:
                   panel = root
               }
 
-              private var dragStartX = 0f
-              private var dragStartY = 0f
-              private var startWindowX = 0
-              private var startWindowY = 0
-
               private fun setMenuVisible(visible: Boolean) {
                   val view = panel ?: return
 
@@ -693,10 +715,7 @@ jobs:
                                       status?.text = "Ошибка обработки снимка"
                                       busy = false
                                   } else {
-                                      lastBitmap?.recycle()
-                                      lastBitmap = bitmap
-
-                                      status?.text = "Снимок получен. Распознаю плитки..."
+                                      status?.text = "Сравниваю изображения плиток..."
 
                                       Thread {
                                           val rectangles = try {
@@ -710,11 +729,12 @@ jobs:
                                                   if (enabled) {
                                                       showOverlay(rectangles)
                                                       status?.text =
-                                                          "Снимок получен: ${bitmap.width}×${bitmap.height}. Найдено объектов: ${rectangles.size}."
+                                                          "Найдено совпадающих плиток: ${rectangles.size}"
                                                   } else {
                                                       status?.text = "Режим выключен"
                                                   }
                                               } finally {
+                                                  bitmap.recycle()
                                                   busy = false
                                               }
                                           }
@@ -781,7 +801,7 @@ jobs:
                       menuAdded = true
                   } catch (_: Exception) {
                       menuAdded = false
-                      status?.text = "Рамки показаны. Открой приложение, чтобы вернуть меню."
+                      status?.text = "Открой приложение, чтобы вернуть меню"
                   }
               }
 
@@ -792,7 +812,6 @@ jobs:
                       } catch (_: Exception) {
                       }
                   }
-
                   overlayAdded = false
                   overlay = null
               }
@@ -818,10 +837,6 @@ jobs:
 
                   menuAdded = false
                   panel = null
-
-                  lastBitmap?.recycle()
-                  lastBitmap = null
-
                   super.onDestroy()
               }
           }
