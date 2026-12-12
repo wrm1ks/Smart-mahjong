@@ -1,3 +1,4 @@
+
 name: Build Smart Mahjong APK
 
 on:
@@ -73,8 +74,8 @@ jobs:
                   applicationId 'com.wrm1ks.smartmahjong'
                   minSdk 23
                   targetSdk 35
-                  versionCode 4
-                  versionName '1.3'
+                  versionCode 5
+                  versionName '1.4'
               }
 
               compileOptions {
@@ -690,25 +691,40 @@ jobs:
 
                                   if (bitmap == null) {
                                       status?.text = "Ошибка обработки снимка"
+                                      busy = false
                                   } else {
                                       lastBitmap?.recycle()
                                       lastBitmap = bitmap
 
-                                      val rectangles = TileDetector.detect(bitmap)
+                                      status?.text = "Снимок получен. Распознаю плитки..."
 
-                                      if (enabled) {
-                                          showOverlay(rectangles)
-                                          status?.text =
-                                              "Найдено объектов: ${rectangles.size}. Проверь рамки."
-                                      } else {
-                                          status?.text = "Режим выключен"
-                                      }
+                                      Thread {
+                                          val rectangles = try {
+                                              TileDetector.detect(bitmap)
+                                          } catch (_: Exception) {
+                                              emptyList()
+                                          }
+
+                                          mainExecutor.execute {
+                                              try {
+                                                  if (enabled) {
+                                                      showOverlay(rectangles)
+                                                      status?.text =
+                                                          "Снимок получен: ${bitmap.width}×${bitmap.height}. Найдено объектов: ${rectangles.size}."
+                                                  } else {
+                                                      status?.text = "Режим выключен"
+                                                  }
+                                              } finally {
+                                                  busy = false
+                                              }
+                                          }
+                                      }.start()
                                   }
                               } catch (e: Exception) {
                                   status?.text = "Ошибка анализа: ${e.message}"
+                                  busy = false
                               } finally {
                                   buffer.close()
-                                  busy = false
                               }
                           }
 
@@ -748,6 +764,24 @@ jobs:
                       } catch (_: Exception) {
                           status?.text = "Не удалось показать рамки"
                       }
+                  }
+
+                  bringMenuToFront()
+              }
+
+              private fun bringMenuToFront() {
+                  val view = panel ?: return
+                  val params = layoutParams ?: return
+                  if (!menuAdded) return
+
+                  try {
+                      wm?.removeView(view)
+                      menuAdded = false
+                      wm?.addView(view, params)
+                      menuAdded = true
+                  } catch (_: Exception) {
+                      menuAdded = false
+                      status?.text = "Рамки показаны. Открой приложение, чтобы вернуть меню."
                   }
               }
 
