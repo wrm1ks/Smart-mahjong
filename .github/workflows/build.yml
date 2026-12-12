@@ -74,8 +74,8 @@ jobs:
                   applicationId 'com.wrm1ks.smartmahjong'
                   minSdk 23
                   targetSdk 35
-                  versionCode 1
-                  versionName '1.0'
+                  versionCode 2
+                  versionName '1.1'
               }
 
               compileOptions {
@@ -100,6 +100,7 @@ jobs:
               android:accessibilityEventTypes="typeAllMask"
               android:accessibilityFeedbackType="feedbackGeneric"
               android:canRetrieveWindowContent="false"
+              android:canTakeScreenshot="true"
               android:description="@string/app_name"
               android:notificationTimeout="100" />
           EOF
@@ -161,7 +162,7 @@ jobs:
                   }
 
                   val info = TextView(this).apply {
-                      text = "Первый этап установки. Включи службу специальных возможностей, чтобы появилась плавающая кнопка."
+                      text = "Включи службу специальных возможностей, чтобы открыть плавающее меню."
                       textSize = 16f
                       setPadding(0, 24, 0, 24)
                   }
@@ -169,7 +170,9 @@ jobs:
                   val button = Button(this).apply {
                       text = "Открыть настройки доступности"
                       setOnClickListener {
-                          startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                          startActivity(
+                              Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                          )
                       }
                   }
 
@@ -185,32 +188,88 @@ jobs:
           package com.wrm1ks.smartmahjong
 
           import android.accessibilityservice.AccessibilityService
+          import android.accessibilityservice.AccessibilityService.TakeScreenshotCallback
+          import android.graphics.Bitmap
           import android.graphics.PixelFormat
+          import android.os.Build
+          import android.view.Display
           import android.view.Gravity
           import android.view.WindowManager
           import android.view.accessibility.AccessibilityEvent
           import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextView
           import android.widget.Toast
 
           class MahjongAccessibilityService : AccessibilityService() {
-              private var windowManager: WindowManager? = null
-              private var floatingButton: Button? = null
+
+              private var wm: WindowManager? = null
+              private var panel: LinearLayout? = null
+              private var status: TextView? = null
+              private var enabled = false
+              private var busy = false
+              private var lastBitmap: Bitmap? = null
 
               override fun onServiceConnected() {
                   super.onServiceConnected()
-                  windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+                  wm = getSystemService(WINDOW_SERVICE) as WindowManager
+                  createMenu()
+              }
 
-                  val button = Button(this).apply {
-                      text = "SM"
+              private fun createMenu() {
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(18, 14, 18, 14)
+                      setBackgroundColor(0xEE20242C.toInt())
+                  }
+
+                  val title = TextView(this).apply {
+                      text = "SMART MAHJONG"
+                      textSize = 18f
+                      setTextColor(0xFFFFFFFF.toInt())
+                  }
+
+                  val section = TextView(this).apply {
+                      text = "Автодействия"
+                      textSize = 16f
+                      setTextColor(0xFFFFD166.toInt())
+                      setPadding(0, 12, 0, 8)
+                  }
+
+                  status = TextView(this).apply {
+                      text = "Режим выключен"
                       textSize = 14f
+                      setTextColor(0xFFFFFFFF.toInt())
+                      setPadding(0, 4, 0, 8)
+                  }
+
+                  val on = Button(this).apply {
+                      text = "ВКЛЮЧИТЬ"
                       setOnClickListener {
+                          enabled = true
+                          status?.text = "Режим включён"
+                          captureScreen()
+                      }
+                  }
+
+                  val off = Button(this).apply {
+                      text = "ВЫКЛЮЧИТЬ"
+                      setOnClickListener {
+                          enabled = false
+                          status?.text = "Режим выключен"
                           Toast.makeText(
                               this@MahjongAccessibilityService,
-                              "Smart Mahjong запущен",
+                              "Анализ остановлен",
                               Toast.LENGTH_SHORT
                           ).show()
                       }
                   }
+
+                  root.addView(title)
+                  root.addView(section)
+                  root.addView(status)
+                  root.addView(on)
+                  root.addView(off)
 
                   val params = WindowManager.LayoutParams(
                       WindowManager.LayoutParams.WRAP_CONTENT,
@@ -220,23 +279,85 @@ jobs:
                       PixelFormat.TRANSLUCENT
                   ).apply {
                       gravity = Gravity.TOP or Gravity.END
-                      x = 20
-                      y = 250
+                      x = 12
+                      y = 180
                   }
 
-                  floatingButton = button
-                  windowManager?.addView(button, params)
+                  panel = root
+                  wm?.addView(root, params)
+              }
+
+              private fun captureScreen() {
+                  if (!enabled || busy) return
+
+                  if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                      status?.text = "Нужен Android 11+"
+                      return
+                  }
+
+                  busy = true
+                  status?.text = "Получаю снимок экрана..."
+
+                  takeScreenshot(
+                      Display.DEFAULT_DISPLAY,
+                      mainExecutor,
+                      object : TakeScreenshotCallback {
+
+                          override fun onSuccess(result: ScreenshotResult) {
+                              val buffer = result.hardwareBuffer
+
+                              try {
+                                  val hardwareBitmap = Bitmap.wrapHardwareBuffer(
+                                      buffer,
+                                      result.colorSpace
+                                  )
+
+                                  val bitmap = hardwareBitmap?.copy(
+                                      Bitmap.Config.ARGB_8888,
+                                      false
+                                  )
+
+                                  hardwareBitmap?.recycle()
+
+                                  if (bitmap == null) {
+                                      status?.text = "Ошибка обработки снимка"
+                                  } else {
+                                      lastBitmap?.recycle()
+                                      lastBitmap = bitmap
+
+                                      status?.text =
+                                          "Снимок получен: ${bitmap.width} × ${bitmap.height}"
+                                  }
+                              } catch (e: Exception) {
+                                  status?.text = "Ошибка: ${e.message}"
+                              } finally {
+                                  buffer.close()
+                                  busy = false
+                              }
+                          }
+
+                          override fun onFailure(errorCode: Int) {
+                              busy = false
+                              status?.text = "Ошибка захвата: $errorCode"
+                          }
+                      }
+                  )
               }
 
               override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
 
-              override fun onInterrupt() {}
+              override fun onInterrupt() {
+                  enabled = false
+              }
 
               override fun onDestroy() {
-                  floatingButton?.let {
-                      windowManager?.removeView(it)
+                  enabled = false
+                  panel?.let {
+                      wm?.removeView(it)
                   }
-                  floatingButton = null
+                  panel = null
+                  lastBitmap?.recycle()
+                  lastBitmap = null
                   super.onDestroy()
               }
           }
