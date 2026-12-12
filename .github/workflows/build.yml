@@ -73,8 +73,8 @@ jobs:
                   applicationId 'com.wrm1ks.smartmahjong'
                   minSdk 23
                   targetSdk 35
-                  versionCode 3
-                  versionName '1.2'
+                  versionCode 4
+                  versionName '1.3'
               }
 
               compileOptions {
@@ -150,6 +150,7 @@ jobs:
               private val prefs by lazy {
                   getSharedPreferences("smart_mahjong", MODE_PRIVATE)
               }
+
               private var visibilityButton: Button? = null
               private var info: TextView? = null
 
@@ -171,18 +172,18 @@ jobs:
                       setPadding(0, 20, 0, 20)
                   }
 
+                  visibilityButton = Button(this).apply {
+                      setOnClickListener {
+                          val visible = prefs.getBoolean("menu_visible", true)
+                          prefs.edit().putBoolean("menu_visible", !visible).apply()
+                          updateControls()
+                      }
+                  }
+
                   val accessibilityButton = Button(this).apply {
                       text = "Открыть настройки специальных возможностей"
                       setOnClickListener {
                           startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                      }
-                  }
-
-                  visibilityButton = Button(this).apply {
-                      setOnClickListener {
-                          val currentlyVisible = prefs.getBoolean("menu_visible", true)
-                          prefs.edit().putBoolean("menu_visible", !currentlyVisible).apply()
-                          updateControls()
                       }
                   }
 
@@ -201,14 +202,238 @@ jobs:
 
               private fun updateControls() {
                   val visible = prefs.getBoolean("menu_visible", true)
+
                   visibilityButton?.text =
                       if (visible) "СКРЫТЬ ПЛАВАЮЩЕЕ МЕНЮ"
                       else "ПОКАЗАТЬ ПЛАВАЮЩЕЕ МЕНЮ"
 
                   info?.text = if (visible) {
-                      "Плавающее меню разрешено к показу. Для его работы включи службу ниже."
+                      "Плавающее меню разрешено к показу. Для работы включи службу ниже."
                   } else {
-                      "Плавающее меню скрыто. Его можно снова показать этой кнопкой."
+                      "Плавающее меню скрыто."
+                  }
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/wrm1ks/smartmahjong/TileDetector.kt <<'EOF'
+          package com.wrm1ks.smartmahjong
+
+          import android.graphics.Bitmap
+          import android.graphics.Color
+          import android.graphics.RectF
+          import kotlin.math.max
+          import kotlin.math.min
+
+          object TileDetector {
+
+              private data class Candidate(
+                  val rect: RectF,
+                  val score: Float
+              )
+
+              fun detect(bitmap: Bitmap): List<RectF> {
+                  val w = bitmap.width
+                  val h = bitmap.height
+
+                  if (w < 200 || h < 300) return emptyList()
+
+                  val baseWidth = w * 0.154f
+                  val widths = listOf(
+                      baseWidth * 0.90f,
+                      baseWidth,
+                      baseWidth * 1.10f
+                  )
+
+                  val candidates = ArrayList<Candidate>()
+                  val step = max(5, w / 100)
+
+                  val minY = (h * 0.18f).toInt()
+                  val maxY = (h * 0.86f).toInt()
+
+                  for (tileW in widths) {
+                      val tileH = tileW * 1.24f
+                      val tw = tileW.toInt()
+                      val th = tileH.toInt()
+
+                      if (tw <= 0 || th <= 0) continue
+
+                      var y = minY
+                      while (y + th < maxY) {
+                          var x = 0
+
+                          while (x + tw < w) {
+                              val score = scoreWindow(
+                                  bitmap, x, y, tw, th
+                              )
+
+                              if (score >= 0.43f) {
+                                  candidates.add(
+                                      Candidate(
+                                          RectF(
+                                              x.toFloat(),
+                                              y.toFloat(),
+                                              (x + tw).toFloat(),
+                                              (y + th).toFloat()
+                                          ),
+                                          score
+                                      )
+                                  )
+                              }
+
+                              x += step
+                          }
+
+                          y += step
+                      }
+                  }
+
+                  candidates.sortByDescending { it.score }
+
+                  val result = ArrayList<RectF>()
+
+                  for (candidate in candidates) {
+                      if (result.size >= 100) break
+
+                      val duplicate = result.any {
+                          intersectionOverUnion(it, candidate.rect) > 0.35f
+                      }
+
+                      if (!duplicate) {
+                          result.add(candidate.rect)
+                      }
+                  }
+
+                  return result
+              }
+
+              private fun scoreWindow(
+                  bitmap: Bitmap,
+                  x: Int,
+                  y: Int,
+                  width: Int,
+                  height: Int
+              ): Float {
+                  var light = 0
+                  var darkBorder = 0
+                  var interior = 0
+                  var border = 0
+
+                  val left = x + (width * 0.12f).toInt()
+                  val right = x + (width * 0.88f).toInt()
+                  val top = y + (height * 0.12f).toInt()
+                  val bottom = y + (height * 0.88f).toInt()
+
+                  for (gy in 0 until 8) {
+                      for (gx in 0 until 6) {
+                          val px = left + (right - left) * gx / 5
+                          val py = top + (bottom - top) * gy / 7
+
+                          if (px !in 0 until bitmap.width ||
+                              py !in 0 until bitmap.height) continue
+
+                          val color = bitmap.getPixel(px, py)
+                          val r = Color.red(color)
+                          val g = Color.green(color)
+                          val b = Color.blue(color)
+
+                          val brightness = (r + g + b) / 3
+
+                          if (brightness > 165 &&
+                              max(r, max(g, b)) - min(r, min(g, b)) < 100
+                          ) {
+                              light++
+                          }
+
+                          interior++
+                      }
+                  }
+
+                  for (i in 0 until 8) {
+                      val t = i / 7f
+
+                      val points = listOf(
+                          Pair(x + (width * t).toInt(), y + height / 2),
+                          Pair(x + (width * t).toInt(), y + height - 2),
+                          Pair(x + 2, y + (height * t).toInt()),
+                          Pair(x + width - 2, y + (height * t).toInt())
+                      )
+
+                      for ((px, py) in points) {
+                          if (px !in 0 until bitmap.width ||
+                              py !in 0 until bitmap.height) continue
+
+                          val color = bitmap.getPixel(px, py)
+                          val brightness = (
+                              Color.red(color) +
+                              Color.green(color) +
+                              Color.blue(color)
+                          ) / 3
+
+                          if (brightness < 145) darkBorder++
+                          border++
+                      }
+                  }
+
+                  if (interior == 0 || border == 0) return 0f
+
+                  val lightRatio = light.toFloat() / interior
+                  val borderRatio = darkBorder.toFloat() / border
+
+                  return lightRatio * 0.72f + borderRatio * 0.28f
+              }
+
+              private fun intersectionOverUnion(
+                  a: RectF,
+                  b: RectF
+              ): Float {
+                  val left = max(a.left, b.left)
+                  val top = max(a.top, b.top)
+                  val right = min(a.right, b.right)
+                  val bottom = min(a.bottom, b.bottom)
+
+                  val intersection =
+                      max(0f, right - left) * max(0f, bottom - top)
+
+                  val union =
+                      a.width() * a.height() +
+                      b.width() * b.height() - intersection
+
+                  return if (union <= 0f) 0f else intersection / union
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/wrm1ks/smartmahjong/TileOverlayView.kt <<'EOF'
+          package com.wrm1ks.smartmahjong
+
+          import android.content.Context
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.graphics.RectF
+          import android.view.View
+
+          class TileOverlayView(context: Context) : View(context) {
+
+              private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  color = Color.rgb(255, 190, 30)
+                  style = Paint.Style.STROKE
+                  strokeWidth = 5f
+              }
+
+              private var rectangles: List<RectF> = emptyList()
+
+              fun setRectangles(value: List<RectF>) {
+                  rectangles = value
+                  invalidate()
+              }
+
+              override fun onDraw(canvas: Canvas) {
+                  super.onDraw(canvas)
+
+                  for (rect in rectangles) {
+                      canvas.drawRoundRect(rect, 9f, 9f, paint)
                   }
               }
           }
@@ -221,6 +446,7 @@ jobs:
           import android.accessibilityservice.AccessibilityService.TakeScreenshotCallback
           import android.graphics.Bitmap
           import android.graphics.PixelFormat
+          import android.graphics.RectF
           import android.os.Build
           import android.view.Display
           import android.view.Gravity
@@ -251,6 +477,9 @@ jobs:
               private var enabled = false
               private var busy = false
               private var lastBitmap: Bitmap? = null
+
+              private var overlay: TileOverlayView? = null
+              private var overlayAdded = false
 
               override fun onServiceConnected() {
                   super.onServiceConnected()
@@ -311,8 +540,10 @@ jobs:
                           MotionEvent.ACTION_MOVE -> {
                               val p = layoutParams
                               if (p != null && menuAdded) {
-                                  p.x = startWindowX - (event.rawX - dragStartX).toInt()
-                                  p.y = startWindowY + (event.rawY - dragStartY).toInt()
+                                  p.x = startWindowX -
+                                      (event.rawX - dragStartX).toInt()
+                                  p.y = startWindowY +
+                                      (event.rawY - dragStartY).toInt()
                                   wm?.updateViewLayout(root, p)
                               }
                               true
@@ -344,7 +575,7 @@ jobs:
                       text = "ВКЛЮЧИТЬ"
                       setOnClickListener {
                           enabled = true
-                          status?.text = "Получаю снимок экрана..."
+                          status?.text = "Анализирую снимок..."
                           captureScreen()
                       }
                   }
@@ -353,6 +584,7 @@ jobs:
                       text = "ВЫКЛЮЧИТЬ"
                       setOnClickListener {
                           enabled = false
+                          removeOverlay()
                           status?.text = "Режим выключен"
                           Toast.makeText(
                               this@MahjongAccessibilityService,
@@ -390,6 +622,7 @@ jobs:
 
               private fun setMenuVisible(visible: Boolean) {
                   val view = panel ?: return
+
                   if (visible && !menuAdded) {
                       try {
                           wm?.addView(view, layoutParams)
@@ -408,13 +641,16 @@ jobs:
 
               private fun toggleCollapsed() {
                   collapsed = !collapsed
-                  content?.visibility = if (collapsed) View.GONE else View.VISIBLE
+                  content?.visibility =
+                      if (collapsed) View.GONE else View.VISIBLE
+
                   val button = header?.getChildAt(1) as? Button
                   button?.text = if (collapsed) "+" else "−"
-                  panel?.let { view ->
+
+                  panel?.let {
                       if (menuAdded) {
                           try {
-                              wm?.updateViewLayout(view, layoutParams)
+                              wm?.updateViewLayout(it, layoutParams)
                           } catch (_: Exception) {
                           }
                       }
@@ -423,6 +659,7 @@ jobs:
 
               private fun captureScreen() {
                   if (!enabled || busy) return
+
                   if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
                       status?.text = "Нужен Android 11+"
                       return
@@ -437,15 +674,18 @@ jobs:
                       object : TakeScreenshotCallback {
                           override fun onSuccess(result: ScreenshotResult) {
                               val buffer = result.hardwareBuffer
+
                               try {
                                   val hardwareBitmap = Bitmap.wrapHardwareBuffer(
                                       buffer,
                                       result.colorSpace
                                   )
+
                                   val bitmap = hardwareBitmap?.copy(
                                       Bitmap.Config.ARGB_8888,
                                       false
                                   )
+
                                   hardwareBitmap?.recycle()
 
                                   if (bitmap == null) {
@@ -453,11 +693,19 @@ jobs:
                                   } else {
                                       lastBitmap?.recycle()
                                       lastBitmap = bitmap
-                                      status?.text =
-                                          "Снимок получен: ${bitmap.width} × ${bitmap.height}. Распознавание — следующий этап."
+
+                                      val rectangles = TileDetector.detect(bitmap)
+
+                                      if (enabled) {
+                                          showOverlay(rectangles)
+                                          status?.text =
+                                              "Найдено объектов: ${rectangles.size}. Проверь рамки."
+                                      } else {
+                                          status?.text = "Режим выключен"
+                                      }
                                   }
                               } catch (e: Exception) {
-                                  status?.text = "Ошибка: ${e.message}"
+                                  status?.text = "Ошибка анализа: ${e.message}"
                               } finally {
                                   buffer.close()
                                   busy = false
@@ -472,25 +720,74 @@ jobs:
                   )
               }
 
+              private fun showOverlay(rectangles: List<RectF>) {
+                  if (!enabled) return
+
+                  if (overlay == null) {
+                      overlay = TileOverlayView(this)
+                  }
+
+                  overlay?.setRectangles(rectangles)
+
+                  if (!overlayAdded) {
+                      val params = WindowManager.LayoutParams(
+                          WindowManager.LayoutParams.MATCH_PARENT,
+                          WindowManager.LayoutParams.MATCH_PARENT,
+                          WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                              WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                              WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                          PixelFormat.TRANSLUCENT
+                      ).apply {
+                          gravity = Gravity.TOP or Gravity.START
+                      }
+
+                      try {
+                          wm?.addView(overlay, params)
+                          overlayAdded = true
+                      } catch (_: Exception) {
+                          status?.text = "Не удалось показать рамки"
+                      }
+                  }
+              }
+
+              private fun removeOverlay() {
+                  if (overlayAdded) {
+                      try {
+                          overlay?.let { wm?.removeView(it) }
+                      } catch (_: Exception) {
+                      }
+                  }
+
+                  overlayAdded = false
+                  overlay = null
+              }
+
               override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
 
               override fun onInterrupt() {
                   enabled = false
+                  removeOverlay()
               }
 
               override fun onDestroy() {
                   enabled = false
+                  removeOverlay()
                   prefs.unregisterOnSharedPreferenceChangeListener(this)
+
                   if (menuAdded) {
                       try {
                           panel?.let { wm?.removeView(it) }
                       } catch (_: Exception) {
                       }
                   }
+
                   menuAdded = false
                   panel = null
+
                   lastBitmap?.recycle()
                   lastBitmap = null
+
                   super.onDestroy()
               }
           }
